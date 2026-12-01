@@ -181,7 +181,7 @@ GPO-based checks take links, enforced links, block inheritance, security filteri
 - LM hash storage enabled (`NoLMHash=0`)
 - Broad groups (Everyone, Authenticated Users, Domain Users, ...) added to local Administrators, Backup Operators or Hyper-V Administrators by Restricted Groups or GPP `Groups.xml`, per computer; Remote Desktop / Remote Management Users for review
 - Dangerous user rights (SeDebug, SeImpersonate, SeBackup, SeLoadDriver, SeEnableDelegation, ...) granted by GPO to broad groups (finding) or non-admin principals (review), per computer
-- Netlogon vulnerable channel allow-list on DCs ("Allow vulnerable Netlogon secure channel connections"): listed accounts can be taken over ([Onelogon](https://softsec.rub.de/publications/woot2026-onelogon/), WOOT 2026)
+- Netlogon vulnerable channel allow-list on DCs ("Allow vulnerable Netlogon secure channel connections"): exempted computer and DC accounts can be taken over, DCs flagged as domain compromise ([Onelogon](https://softsec.rub.de/publications/woot2026-onelogon/), WOOT 2026)
 
 **DC Vulnerabilities**
 - Zerologon (CVE-2020-1472) - Domain takeover vulnerability

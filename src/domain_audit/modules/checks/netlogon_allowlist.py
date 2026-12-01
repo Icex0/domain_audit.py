@@ -80,37 +80,64 @@ class NetlogonAllowListChecker:
         self.password = password
         self.hashes = hashes
 
-    def describe(self, sid: str) -> str:
-        """Name of a SID and, for groups, how many enabled accounts it contains."""
-        if sid in WELL_KNOWN_NAMES:
-            return f"{WELL_KNOWN_NAMES[sid]} ({sid}) - every matching account"
+    # Groups that contain every computer account (Users contains Authenticated Users by default)
+    ALL_COMPUTERS = {'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545'}
+    ALL_DCS = {'S-1-5-9'}
+
+    def _computers(self, extra_filter: str = '') -> List[Dict]:
+        """Enabled computer objects (incl. DCs and (g)MSAs, which are computer subclasses)."""
+        return self.ldap.query(
+            self.base_dn,
+            f'(&(objectClass=computer)(!(userAccountControl:1.2.840.113556.1.4.803:=2)){extra_filter})',
+            ['sAMAccountName', 'userAccountControl'])
+
+    @staticmethod
+    def _split_dcs(computers: List[Dict]) -> Tuple[int, List[str]]:
+        dcs = [c.get('sAMAccountName', '?') for c in computers
+               if int(c.get('userAccountControl') or 0) & 0x2000]
+        return len(computers), sorted(dcs)
+
+    def describe(self, sid: str) -> Tuple[str, int, List[str]]:
+        """(description, exposed computer accounts, exposed DC accounts) for an allowed SID.
+
+        Onelogon can only take over accounts that establish Netlogon secure channels:
+        computer, DC and managed service accounts (WORKSTATION/SERVER_TRUST_ACCOUNT).
+        """
         try:
+            if sid in self.ALL_COMPUTERS or sid in self.ALL_DCS:
+                comps = self._computers('(userAccountControl:1.2.840.113556.1.4.803:=8192)'
+                                        if sid in self.ALL_DCS else '')
+                count, dcs = self._split_dcs(comps)
+                return (f"{WELL_KNOWN_NAMES.get(sid, sid)} ({sid}) - all {count} computer account(s)"
+                        + (f", including domain controllers: {', '.join(dcs)}" if dcs else ''), count, dcs)
+            if sid in WELL_KNOWN_NAMES:
+                return f"{WELL_KNOWN_NAMES[sid]} ({sid}) - contains no computer accounts", 0, []
             obj = self.ldap.query(self.base_dn, f'(objectSid={sid})',
-                                  ['sAMAccountName', 'distinguishedName', 'objectClass'])
-        except Exception:
-            obj = None
+                                  ['sAMAccountName', 'distinguishedName', 'objectClass', 'userAccountControl'])
+        except Exception as e:
+            return f"{sid} (could not be resolved: {e})", 0, []
         if not obj:
-            return f"{sid} (not resolvable in this domain)"
+            return f"{sid} (not resolvable in this domain)", 0, []
         obj = obj[0]
         name = obj.get('sAMAccountName') or obj.get('distinguishedName')
         classes = [c.lower() for c in (obj.get('objectClass') or [])]
+        if 'computer' in classes:
+            dc = bool(int(obj.get('userAccountControl') or 0) & 0x2000)
+            return (f"{name} ({'domain controller' if dc else 'computer account'}, {sid})", 1, [name] if dc else [])
         if 'group' not in classes:
-            return f"{name} ({'computer' if 'computer' in classes else 'user'}, {sid})"
-        # Domain Computers/Users membership is mostly through primaryGroupID, which
-        # memberOf (and the in-chain matching rule) doesn't include
+            return (f"{name} (user, {sid}) - not exposed: only computer, DC and managed service "
+                    "accounts can be taken over", 0, [])
+        # Domain Computers / Domain Controllers membership is mostly through primaryGroupID,
+        # which memberOf (and the in-chain matching rule) doesn't include
         rid = sid.rsplit('-', 1)[-1]
         try:
-            members = self.ldap.query(
-                self.base_dn,
-                f'(&(|(objectClass=computer)(objectClass=user))'
-                f'(!(userAccountControl:1.2.840.113556.1.4.803:=2))'
-                f'(|(memberOf:{CHAIN}:={escape_filter_chars(obj["distinguishedName"])})'
-                f'(primaryGroupID={rid})))',
-                ['sAMAccountName'])
-            count = f"{len(members)} enabled account(s)"
+            comps = self._computers(f'(|(memberOf:{CHAIN}:={escape_filter_chars(obj["distinguishedName"])})'
+                                    f'(primaryGroupID={rid}))')
         except Exception:
-            count = "members not readable"
-        return f"{name} (group, {sid}) - {count}"
+            return f"{name} (group, {sid}) - members not readable", 0, []
+        count, dcs = self._split_dcs(comps)
+        return (f"{name} (group, {sid}) - {count} computer account(s)"
+                + (f", including domain controllers: {', '.join(dcs)}" if dcs else ''), count, dcs)
 
     def check_netlogon_allowlist(self):
         self.logger.info("---Checking Netlogon vulnerable channel allow-list (Onelogon)---")
@@ -149,31 +176,48 @@ class NetlogonAllowListChecker:
             elif res.status in ('conflict', 'uncertain'):
                 verify.append(f"{dc_name}: {res.status} - {res.reason} ({', '.join(res.gpos)})")
 
-        lines, accounts = [], 0
+        lines, exposed, exposed_dcs = [], 0, set()
         for value, dc_list in effective.items():
             allowed, denied = parse_allow_list(value, domain_sid)
             allowed -= denied
             if not allowed:
                 continue
-            accounts += len(allowed)
+            described = [self.describe(s) for s in sorted(allowed)]
+            exposed += sum(d[1] for d in described)
+            exposed_dcs.update(dc for d in described for dc in d[2])
             lines += ["Domain controllers applying the allow-list:"] + [f"  {d}" for d in sorted(dc_list)]
             lines += ["Accounts allowed to use vulnerable Netlogon secure channels:"]
-            lines += [f"  {self.describe(s)}" for s in sorted(allowed)]
+            lines += [f"  {d[0]}" for d in described]
             if denied:
-                lines += ["Explicitly denied:"] + [f"  {self.describe(s)}" for s in sorted(denied)]
+                lines += ["Explicitly denied:"] + [f"  {self.describe(s)[0]}" for s in sorted(denied)]
             lines += [f"Raw value: {value}", ""]
 
         if lines:
-            self.logger.finding(f"Netlogon vulnerable channel allow-list is applied to DCs - {accounts} "
-                                "principal(s) can be taken over (Onelogon)")
-            write_lines(lines + [
+            if exposed_dcs:
+                self.logger.finding(f"Netlogon vulnerable channel allow-list exposes domain controller account(s) "
+                                    f"{', '.join(sorted(exposed_dcs))} - domain compromise via Onelogon")
+            else:
+                self.logger.finding(f"Netlogon vulnerable channel allow-list applied to DCs - {exposed} computer "
+                                    "account(s) can be taken over (Onelogon)")
+            impact = ([
+                "A domain controller account is exposed: taking it over gives control of the domain",
+                "(for example through DCSync).", ""] if exposed_dcs else [])
+            write_lines(lines + impact + [
                 "The GPO setting 'Domain controller: Allow vulnerable Netlogon secure channel connections'",
                 "exempts these accounts from the Zerologon (CVE-2020-1472) enforcement. Onelogon (USENIX",
-                "WOOT 2026) shows that accounts on this list can be taken over through the same AES-CFB8",
-                "weakness. A group in the list exposes all of its members (for example Domain Computers).",
+                "WOOT 2026) shows that an unprivileged attacker on the network can take over an exempted",
+                "computer, DC or managed service account in about 30-40 minutes by clearing its password",
+                "(no account is needed for one of the two variants). A group in the list exposes all of",
+                "its computer members; Everyone or Authenticated Users expose every computer account,",
+                "including the domain controllers. Microsoft has not released a patch.",
                 "",
-                "Recommendation: remove the exceptions from the GPO, fix or replace the devices that",
-                "needed them, and monitor Netlogon events 5827, 5828, 5829, 5830 and 5831 on the DCs.",
+                "Do not exploit this during a test: the attack clears the target account's password,",
+                "which breaks that computer (or the domain, for a DC) until it is reset.",
+                "",
+                "Recommendation: remove the exceptions from the GPO (and the VulnerableChannelAllowList",
+                "value on every DC), move devices that can't use secure RPC to a separate forest, and",
+                "restrict who can edit this GPO and registry value. Monitor Netlogon events 5805, 5827,",
+                "5828, 5830 and 5831 on the DCs.",
                 "https://softsec.rub.de/publications/woot2026-onelogon/"],
                 self.output_paths['findings'] / 'netlogon_vulnerable_channel_allowlist.txt')
         elif effective:
