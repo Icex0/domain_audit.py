@@ -133,6 +133,7 @@ Checks report what was actually verified: confirmed issues go to `findings/`, ca
 - End-of-life operating systems, including Windows 10/11 end of servicing per edition and LTSC
 - Pre-Windows 2000 Compatible Access and ANONYMOUS LOGON group membership
 - Pre-created (pre-Windows 2000) computer accounts, with a safe test of the default password (one Kerberos attempt per account, lockout-aware)
+- Timeroasting: NTP hashes of all computer accounts (no credentials needed, saved for hashcat `-m 31300`), tested offline for the default password, so without any logon attempt
 - Users can add computer accounts (MachineAccountQuota combined with who holds "Add workstations to domain" on the DCs)
 
 **Trusts**
@@ -178,6 +179,9 @@ GPO-based checks take links, enforced links, block inheritance, security filteri
 - WSUS over HTTP (with `UseWUServer`), per affected computer
 - LLMNR not disabled, per computer
 - LM hash storage enabled (`NoLMHash=0`)
+- Broad groups (Everyone, Authenticated Users, Domain Users, ...) added to local Administrators, Backup Operators or Hyper-V Administrators by Restricted Groups or GPP `Groups.xml`, per computer; Remote Desktop / Remote Management Users for review
+- Dangerous user rights (SeDebug, SeImpersonate, SeBackup, SeLoadDriver, SeEnableDelegation, ...) granted by GPO to broad groups (finding) or non-admin principals (review), per computer
+- Netlogon vulnerable channel allow-list on DCs ("Allow vulnerable Netlogon secure channel connections"): listed accounts can be taken over ([Onelogon](https://softsec.rub.de/publications/woot2026-onelogon/), WOOT 2026)
 
 **DC Vulnerabilities**
 - Zerologon (CVE-2020-1472) - Domain takeover vulnerability

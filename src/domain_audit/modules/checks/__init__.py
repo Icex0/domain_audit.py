@@ -35,6 +35,10 @@ from .wsus import WSUSChecker
 from .dc_vulns import DCVulnsChecker
 from .ntlm import NTLMChecker
 from .llmnr import LLMNRChecker
+from .gpo_local_groups import GPOLocalGroupsChecker
+from .gpo_privileges import GPOPrivilegesChecker
+from .netlogon_allowlist import NetlogonAllowListChecker
+from .timeroast import TimeroastChecker
 from .shares import FileShareChecker
 from .dc_rdp import DCRDPChecker
 from .badsuccessor import BadSuccessorChecker
@@ -59,6 +63,7 @@ AVAILABLE_CHECKS = {
     'outdated': ('EOL OS, inactive/legacy objects, privileged accounts, KRBTGT', 'outdated_checker', 'run_all_checks'),
     'privileged-accounts': ('Privileged account hardening (Protected Users, delegation, KRBTGT/priv password age)', 'outdated_checker', 'check_privileged_accounts'),
     'legacy': ('Legacy access (Pre-Win2000 group/computers, anonymous logon, domain join)', 'outdated_checker', 'check_legacy'),
+    'timeroast': ('Computer account hashes via NTP (Timeroasting), tested offline for the default password', 'timeroast_checker', 'check_timeroast'),
     'adidns': ('AD-integrated DNS', 'adidns_checker', 'check_adidns'),
     'exchange': ('Exchange configuration', 'exchange_checker', 'check_exchange'),
     'adcs': ('AD Certificate Services', 'adcs_checker', 'check_adcs'),
@@ -83,6 +88,9 @@ AVAILABLE_CHECKS = {
     'dc-vulns': ('DC vulnerabilities (Zerologon, NoPac)', 'dc_vulns_checker', 'check_dc_vulnerabilities'),
     'ntlm': ('NTLM security (NTLMv1 support, NTLM restrictions, LM hash storage)', 'ntlm_checker', 'check_ntlm'),
     'llmnr': ('LLMNR disabled by GPO (per computer)', 'llmnr_checker', 'check_llmnr'),
+    'gpo-local-groups': ('Broad groups added to local Administrators/RDP groups by GPO (per computer)', 'gpo_local_groups_checker', 'check_gpo_local_groups'),
+    'gpo-privileges': ('Dangerous user rights (SeDebug, SeImpersonate, SeBackup, ...) granted by GPO (per computer)', 'gpo_privileges_checker', 'check_gpo_privileges'),
+    'netlogon-allowlist': ('Netlogon vulnerable channel allow-list on DCs (Onelogon)', 'netlogon_allowlist_checker', 'check_netlogon_allowlist'),
 }
 
 
@@ -193,6 +201,14 @@ class SecurityChecker:
                                          password=password, hashes=hashes)
         self.llmnr_checker = LLMNRChecker(ldap_conn, output_paths, domain=domain, username=username,
                                           password=password, hashes=hashes)
+        self.gpo_local_groups_checker = GPOLocalGroupsChecker(ldap_conn, output_paths, domain=domain, username=username,
+                                                              password=password, hashes=hashes)
+        self.gpo_privileges_checker = GPOPrivilegesChecker(ldap_conn, output_paths, domain=domain, username=username,
+                                                           password=password, hashes=hashes)
+        self.netlogon_allowlist_checker = NetlogonAllowListChecker(ldap_conn, output_paths, domain=domain,
+                                                                   username=username, password=password,
+                                                                   hashes=hashes)
+        self.timeroast_checker = TimeroastChecker(ldap_conn, output_paths)
     
     def run_all_checks(self):
         """Run all Phase 4 and 5 security checks."""
@@ -217,6 +233,9 @@ class SecurityChecker:
         # NTLM security checks
         self.ntlm_checker.check_ntlm()
         self.llmnr_checker.check_llmnr()
+        self.gpo_local_groups_checker.check_gpo_local_groups()
+        self.gpo_privileges_checker.check_gpo_privileges()
+        self.netlogon_allowlist_checker.check_netlogon_allowlist()
         
         # Phase 5 checks
         self.logger.section("SECURITY CHECKS - PART 2")
@@ -232,6 +251,7 @@ class SecurityChecker:
         # Phase 6 checks
         self.logger.section("SECURITY CHECKS - PART 3")
         self.outdated_checker.run_all_checks()
+        self.timeroast_checker.check_timeroast()
         
         # Phase 7 checks
         self.logger.section("SECURITY CHECKS - PART 4")
