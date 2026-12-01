@@ -2,6 +2,8 @@
 
 Active Directory security auditing tool. Python port of [`domain_audit.ps1`](https://github.com/0xJs/domain_audit) with additional checks and improvements.
 
+![Example output](images/example_output.svg)
+
 ## Requirements
 
 - Python 3.10+
